@@ -39,6 +39,7 @@ from .alarm import (
     parse_alarm_notification,
 )
 from .blob_decompressor import find_and_decompress
+from .comments import CommentCollector, Comments, collect_comments
 from .codec import (
     decode_pvalue_to_bytes,
     encode_item_address,
@@ -1988,6 +1989,45 @@ class S7CommPlusClient(_ClientMethods):
         parse_or_raise_for_return_value(response, "Program object list")
         return _parse_program_objects(response)
 
+    def get_comments(self, max_comments: int = 1_000_000, max_depth: int = 64) -> Comments:
+        """Read the comments typed in TIA Portal for every data block and process area.
+
+        .. warning:: This method is **experimental** and may change. Verified on S7-1200 and S7-1500 V2 TLS sessions only.
+
+        Explores the program once for the name, interface and comments of every block
+        and process area. An object whose interface or comment document is corrupt is skipped.
+
+        Every member typed with a UDT or an FB gets a copy of that block's comments, so a few
+        nested UDTs can multiply into very many names; the limits stop a program, or a PLC,
+        that expands them without bound.
+
+        Example::
+
+            comments = client.get_comments()
+            for variable in client.browse():
+                print(variable["name"], comments.find(variable["name"]))
+
+        Args:
+            max_comments: The most comments to resolve, counted over every block and copy.
+            max_depth: The most levels of blocks typed with a block, such as UDTs nested in UDTs.
+
+        Returns:
+            The comments, keyed by the names `browse` returns.
+
+        Raises:
+            NotImplementedError: On a V1 SessionKey session, which does not explore the program.
+            S7ReturnValueError: If the PLC answers an EXPLORE of the program with a non-zero ReturnValue.
+            ValueError: If the reply is truncated or malformed, or the comments exceed the limits
+                `max_comments` and `max_depth`.
+        """
+        connection = self._require_connected()
+        # explore() drops the attribute list on every SessionKey session, legacy_s7_1500 included
+        if connection._session_key is not None:
+            raise NotImplementedError("get_comments() is not supported on V1 SessionKey sessions")
+        # names and documents from one snapshot of the program
+        payload = self.explore(Ids.NATIVE_THE_PLC_PROGRAM_RID, CommentCollector.ATTRIBUTES)
+        return collect_comments(payload, max_comments=max_comments, max_depth=max_depth)
+
     @_retry_on_dropped_connection
     def browse(self) -> list[dict[str, Any]]:
         """Browse the full per-tag symbol tree via EXPLORE + the type-info container.
@@ -2029,13 +2069,7 @@ class S7CommPlusClient(_ClientMethods):
             )
 
         # Add the native process areas with their known synthetic type-info ids.
-        for name, access_rid, ti_rid in (
-            ("IArea", Ids.NATIVE_THE_I_AREA_RID, 0x90010000),
-            ("QArea", Ids.NATIVE_THE_Q_AREA_RID, 0x90020000),
-            ("MArea", Ids.NATIVE_THE_M_AREA_RID, 0x90030000),
-            ("S7Timers", Ids.NATIVE_THE_S7_TIMERS_RID, 0x90050000),
-            ("S7Counters", Ids.NATIVE_THE_S7_COUNTERS_RID, 0x90060000),
-        ):
+        for name, access_rid, ti_rid in typeinfo.PROCESS_AREAS:
             root_nodes.append(
                 typeinfo.Node(node_type=typeinfo.NodeType.ROOT, name=name, access_id=access_rid, relation_id=ti_rid)
             )

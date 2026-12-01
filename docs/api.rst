@@ -52,6 +52,12 @@ Block interfaces
 
 .. autofunction:: s7commplus.find_preset_stream
 
+Comments
+--------
+
+.. autoclass:: s7commplus.Comments
+   :members: find, languages, languages_present
+
 Subscriptions and alarms
 ------------------------
 

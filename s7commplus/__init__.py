@@ -28,6 +28,7 @@ from .block_interface import BlockInterface, BlockInterfaceError, Member, block_
 from .catalog import ArrayDimension, SymbolCatalog, SymbolicTag, TagResult
 from .client import DBWriteItem, OperatingStateChange, ProgramObject, SymbolicReadItem
 from .client import S7CommPlusClient as Client
+from .comments import Comments
 from .connection import S7CommPlusConnection
 from .devices import DEVICE_NAMES, DeviceInfo, device_family, device_name, parse_device_string
 from .error import (
@@ -71,6 +72,7 @@ __all__ = [
     "BlockInterfaceError",
     "CPUState",
     "Client",
+    "Comments",
     "DBWriteItem",
     "DataBlock",
     "DEVICE_NAMES",

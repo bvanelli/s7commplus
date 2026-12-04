@@ -351,6 +351,8 @@ class TestParsePaomString:
             ("1;6ES7 672-7FC01-0YA0;V21.9", ("6", 2109)),  # S7-1507SF
             ("1;6ES7 212-1HG50-0XB0;V1.0", ("2", 100)),  # S7-1200 G2
             ("1;6ES7 SIM-01500-APLC;S4.1", ("5", 401)),  # PLCSIM Advanced V8.0
+            ("1;6FC5 518-4FP00-5AB1;V3.1", ("5", 301)),  # SINUMERIK ONE NCU (#266)
+            ("1;6fc5518-4fp00-5ab1;v3.1", ("5", 301)),
             ("1;6es7 511-1ak02-0ab0;v3.1", ("5", 301)),  # the reference ignores case
             ("1;6ES7  512-1CK01-0AB0;V2.9", ("5", 209)),  # two spaces: tolerated here only
             ("1;6ES7 512-1CK01-0AB0;x;V2.9", ("5", 209)),  # the firmware is the last field
@@ -389,6 +391,9 @@ class TestParsePaomString:
             "1;6ES7 512-1CK01-0AB0;V2.9 ",
             "1;6ES2 512-1CK01-0AB0;V2.9",  # no 1 or 7 in front of the model number
             "1;6ES7 SIM-0AB0;V2.9",  # no model number at all
+            "1;6FC5 371-0AA30-0AA0;V3.1",  # a 6FC5 order number other than 5xx
+            "1;6FC5 518-4FP00-5AB1;",  # SINUMERIK ONE without a firmware
+            "1;X 6FC5 518-4FP00-5AB1;V3.1",  # 6FC5 not at the start of the order number
             "1;X;7 511;V3.1",  # a model number outside the order number field
         ],
     )
@@ -483,6 +488,10 @@ class TestDecideLegitimationMode:
             ("1;6ES7 513-1AL02-0AB0;V3.0", LegitimationType.LEGACY),
             ("1;6ES7 516-3AN02-0AB0;V3.1", LegitimationType.NEW),
             ("1;6ES7 SIM-01500-APLC;S4.1", LegitimationType.NEW),  # PLCSIM Advanced V8.0 (captured)
+            # SINUMERIK ONE follows the S7-1500 firmware limits (#266).
+            ("1;6FC5 518-4FP00-5AB1;V2.8", None),
+            ("1;6FC5 518-4FP00-5AB1;V3.0", LegitimationType.LEGACY),
+            ("1;6FC5 518-4FP00-5AB1;V3.1", LegitimationType.NEW),
             # S7-1200: none below V4.3, legacy up to V4.6, new from V4.7.
             ("1;6ES7 217-1AG40-0XB0 ;V4.2", None),
             ("1;6ES7 217-1AG40-0XB0 ;V4.3", LegitimationType.LEGACY),
@@ -571,6 +580,57 @@ def _session_version_with_device_string(device_string: str) -> bytes:
         + encoded
         + bytes([0x00])
     )
+
+
+class TestAuthenticateOnSinumerikOne:
+    """`authenticate()` on a SINUMERIK ONE device string takes the new exchange in both clients (#266).
+
+    It used to raise "PLC firmware version does not support legitimation", because
+    the device string's order number starts with 6FC5 instead of 6ES7.
+    """
+
+    CHALLENGE = bytes(range(20))
+    OMS_SECRET = bytes(range(32, 64))
+
+    def _expected_response(self) -> bytes:
+        return build_new_response("secret", self.CHALLENGE, self.OMS_SECRET)
+
+    def test_sync(self) -> None:
+        conn = S7CommPlusConnection("127.0.0.1")
+        conn._connected = True
+        conn._tls_active = True
+        conn._protection_level = AccessLevel.NO_ACCESS
+        conn._oms_secret = self.OMS_SECRET
+        conn._server_session_version = _session_version_with_device_string("1;6FC5 518-4FP00-5AB1;V3.1")
+        conn._get_legitimation_challenge = MagicMock(return_value=self.CHALLENGE)
+        conn._send_legitimation_new = MagicMock()
+        conn._send_legitimation_legacy = MagicMock()
+        conn._get_effective_protection_level = MagicMock(return_value=AccessLevel.FULL_ACCESS)
+
+        conn.authenticate("secret")
+
+        conn._send_legitimation_new.assert_called_once_with(self._expected_response())
+        conn._send_legitimation_legacy.assert_not_called()
+        assert conn._protection_level == AccessLevel.FULL_ACCESS
+
+    @pytest.mark.asyncio
+    async def test_async(self) -> None:
+        client = S7CommPlusAsyncClient()
+        client._connection._connected = True
+        client._connection._tls_active = True
+        client._connection._protection_level = AccessLevel.NO_ACCESS
+        client._connection._oms_secret = self.OMS_SECRET
+        client._connection._server_session_version = _session_version_with_device_string("1;6FC5 518-4FP00-5AB1;V3.1")
+        client._connection._get_legitimation_challenge = AsyncMock(return_value=self.CHALLENGE)
+        client._connection._send_legitimation_new = AsyncMock()
+        client._connection._send_legitimation_legacy = AsyncMock()
+        client._connection._get_effective_protection_level = AsyncMock(return_value=AccessLevel.FULL_ACCESS)
+
+        await client.authenticate("secret")
+
+        client._connection._send_legitimation_new.assert_awaited_once_with(self._expected_response())
+        client._connection._send_legitimation_legacy.assert_not_awaited()
+        assert client._connection._protection_level == AccessLevel.FULL_ACCESS
 
 
 class TestLegitimationResponseCheck:
